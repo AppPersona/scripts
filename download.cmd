@@ -41,7 +41,7 @@ exit /b %ERRORLEVEL%
 .DESCRIPTION
     Automated batch installer download utility.
     Batch Source : AppPersona Download Manager
-    Generated    : {{generatedDate}}
+    Generated    : 30 Dec 2026
 
 .NOTES
     - Direct Upstream Downloads: Files are fetched directly from vendor servers.
