@@ -21,55 +21,125 @@ $ErrorActionPreference = 'Continue'
 # Preflight
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     Write-Host "Error: winget not found. Please install 'App Installer' from the Microsoft Store." -ForegroundColor Red
+    Read-Host "Press Enter to close"
     exit 1
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
 if (-not $isAdmin) {
     Write-Host "Notice: Not running as Administrator. Some installers may prompt for UAC elevation." -ForegroundColor Yellow
 }
 
 # Packages
 $packages = @(
-        'Microsoft.Edge',
-'Mozilla.Firefox',
-'Google.Chrome.EXE'
+    'Microsoft.Edge',
+    'Mozilla.Firefox',
+    'Google.Chrome.EXE'
 )
 
-$succeeded = @()
+# Results
+$installed = @()
+$alreadyInstalled = @()
+$skipped = @()
+$retryAfterRestart = @()
 $failed = @()
+$restartRequired = $false
 
+# Installation
 foreach ($id in $packages) {
+
     Write-Host "`nInstalling $id ..." -ForegroundColor Cyan
-    winget install --id $id --exact --source winget --accept-package-agreements --accept-source-agreements
+
+    & winget install --id $id --exact --source winget --accept-package-agreements --accept-source-agreements
 
     $code = $LASTEXITCODE
 
-    # 0 = success
-    # -1978335189 = no newer version, -1978335135 / -1978334963 = already installed
-    # -1978334967 = restart to finish, -1978334965 = installer is restarting the PC
-    if ($code -in -1978334967, -1978334965) {
-        Write-Host "Installed $id (restart required)" -ForegroundColor Yellow
-        $succeeded += $id
-    } elseif ($code -in 0, -1978335189, -1978335135, -1978334963) {
-        $succeeded += $id
+    if ($code -eq 0) {
+
+        Write-Host "Successfully installed $id." -ForegroundColor Green
+        $installed += $id
+
+    } elseif ($code -in -1978335135, -1978334963, -1978334962) {
+
+        # Package already installed / another version / higher version installed
+        Write-Host "$id is already installed or a newer version exists." -ForegroundColor Green
+        $alreadyInstalled += $id
+
+    } elseif ($code -eq -1978335189) {
+
+        # No applicable update
+        Write-Host "No applicable update for $id." -ForegroundColor Yellow
+        $skipped += $id
+
+    } elseif ($code -eq -1978334967) {
+
+        # Installation completed, restart required to finish
+        Write-Host "$id installed. Restart required to finish." -ForegroundColor Yellow
+        $installed += $id
+        $restartRequired = $true
+
+        # Continue installing remaining packages
+
+    } elseif ($code -eq -1978334966) {
+
+        # Restart required before installation can proceed
+        Write-Host "$id requires a restart before installation can proceed." -ForegroundColor Yellow
+        $retryAfterRestart += $id
+        $restartRequired = $true
+
+        # Continue installing remaining packages
+
+    } elseif ($code -eq -1978334965) {
+
+        # Installer initiated a system restart
+        Write-Host "Restart initiated by installer for $id." -ForegroundColor Yellow
+        $installed += $id
+        $restartRequired = $true
+
+        # Stop because Windows is restarting
+        $rest = $packages | Select-Object -Skip ([array]::IndexOf($packages, $id) + 1)
+        $retryAfterRestart += $rest
+        break
+
     } else {
+
+        # Installation failed
         Write-Host "Failed to install $id (Exit code: $code)" -ForegroundColor Red
         $failed += "$id (Code $code)"
     }
 }
 
 # Summary
-Write-Host "`n===== Installation Summary =====" -ForegroundColor Cyan
-Write-Host "Succeeded: $($succeeded.Count)" -ForegroundColor Green
-Write-Host "Failed: $($failed.Count)" -ForegroundColor $(if ($failed.Count -gt 0) { 'Red' } else { 'Green' })
+Write-Host "`n===== AppPersona Installation Summary =====" -ForegroundColor Cyan
+
+Write-Host "Successfully installed: $($installed.Count)" -ForegroundColor Green
+Write-Host "Already installed:      $($alreadyInstalled.Count)" -ForegroundColor Green
+Write-Host "Skipped:                $($skipped.Count)" -ForegroundColor Yellow
+Write-Host "Failed:                 $($failed.Count)" -ForegroundColor $(if ($failed.Count -gt 0) { 'Red' } else { 'Green' })
 
 if ($failed.Count -gt 0) {
     Write-Host "`nFailed packages:" -ForegroundColor Red
-    $failed | ForEach-Object { Write-Host " - $_" -ForegroundColor Red }
+    $failed | ForEach-Object {
+        Write-Host " - $_" -ForegroundColor Red
+    }
+}
+
+if ($retryAfterRestart.Count -gt 0) {
+    Write-Host "`nPackages requiring installation retry after restart:" -ForegroundColor Yellow
+    $retryAfterRestart | ForEach-Object {
+        Write-Host " - $_" -ForegroundColor Yellow
+    }
+}
+
+if ($restartRequired) {
+    Write-Host "`nA Windows restart is recommended to complete the installation." -ForegroundColor Yellow
 }
 
 # Keep the window open when started with "Run with PowerShell"
 Read-Host "`nPress Enter to close"
-exit [int]($failed.Count -gt 0)
 
+# Exit status
+$exitCode = if ($failed.Count -gt 0 -or $retryAfterRestart.Count -gt 0) { 1 } else { 0 }
+
+exit $exitCode
